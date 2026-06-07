@@ -54,7 +54,7 @@ async function runConsumer() {
 
       // Start a linked worker span attached directly to the extracted parent context
       const span = tracer.startSpan(
-        `Worker Process - Compute & Cache Location`,
+        `Worker Process - Compute & Geofence Location`,
         { attributes: { "kafka.partition": partition } },
         parentContext
       );
@@ -68,9 +68,7 @@ async function runConsumer() {
       // Execute Redis storage operations inside our newly extracted context loop
       await opentelemetry.context.with(opentelemetry.trace.setSpan(opentelemetry.context.active(), span), async () => {
         try {
-          console.log(`📥 Processing coordinates for vehicle [${vehicleId}] on Partition [${partition}]`);
-
-          // Execute atomic high-performance Redis GEOADD command
+          // 1. Atomic update to the primary geospatial index
           await redis.geoadd(REDIS_GEO_KEY, longitude, latitude, vehicleId);
           
           // Track individual historical audit trails via a hash table
@@ -80,8 +78,40 @@ async function runConsumer() {
             "longitude": longitude
           });
 
-          // Simulate a brief computational workload for visualization in Jaeger
-          await new Promise((resolve) => setTimeout(resolve, 40));
+          // 2. GEOFENCING CORE LOGIC
+          // Central Logistics Hub area coordinates
+          const HUB_LAT = 12.9716;
+          const HUB_LNG = 77.5946;
+          const GEOFENCE_RADIUS_KM = 5.0;
+
+          // Create an isolated sub-span for tracking spatial search query performance
+          const geoSpan = tracer.startSpan(
+            "Redis Geospatial Boundary Search", 
+            undefined, 
+            opentelemetry.context.active()
+          );
+          
+          // Execute native spatial radius lookup
+          const nearbyVehicles = await redis.geosearch(
+            REDIS_GEO_KEY,
+            "FROMLONLAT", HUB_LNG, HUB_LAT,
+            "BYRADIUS", GEOFENCE_RADIUS_KM, "km"
+          );
+          
+          geoSpan.end();
+
+          const isInsideHub = nearbyVehicles.includes(vehicleId);
+
+          if (isInsideHub) {
+            console.log(`⚠️  [GEOFENCE ALERT] Vehicle [${vehicleId}] has crossed into the CENTRAL LOGISTICS HUB radius!`);
+            span.setAttribute("geofence.status", "INSIDE_HUB");
+          } else {
+            console.log(`📥 Processing coordinates for vehicle [${vehicleId}] on Partition [${partition}]`);
+            span.setAttribute("geofence.status", "OUTSIDE_BOUNDS");
+          }
+
+          // Simulate brief residual computational delay
+          await new Promise((resolve) => setTimeout(resolve, 10));
 
         } catch (error: any) {
           span.recordException(error);

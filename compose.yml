@@ -17,6 +17,12 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
       KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
       CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+
+      # Single Node Architecture Protection Overrides
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+
       # Memory & Log Size Optimizations for EC2 Storage Guardrails
       KAFKA_JVM_PERFORMANCE_OPTS: '-Xms256m -Xmx512m' # Cap JVM memory
       KAFKA_LOG_SEGMENT_BYTES: 10485760             # 10MB log segments
@@ -60,7 +66,11 @@ services:
       - "9412:9411"   # Zipkin collector port for your OTel SDK
     environment:
       - COLLECTOR_ZIPKIN_HOST_PORT=:9411
+    volumes:
+      - /etc/localtime:/etc/localtime:ro
+      - /etc/timezone:/etc/timezone:ro
     deploy:
       resources:
         limits:
           memory: 256M
+

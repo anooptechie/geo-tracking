@@ -9,7 +9,7 @@ app.use(express.json());
 
 const kafka = new Kafka({
   clientId: "geo-producer",
-  brokers: ["localhost:9092"],
+  brokers: ["127.0.0.1:9092"], // Matches explicit IPv4 mapping
 });
 const producer = kafka.producer();
 const TOPIC_NAME = "vehicle-coordinates";

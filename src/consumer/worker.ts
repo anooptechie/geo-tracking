@@ -14,14 +14,13 @@ const redis = new Redis({
 // 2. Initialize Kafka Consumer Driver with Host Listener Alignment
 const kafka = new Kafka({
   clientId: "geo-consumer",
-  brokers: ["127.0.0.1:9092"], // Forcing direct IPv4 loopback bypasses DNS resolution snags
+  brokers: ["127.0.0.1:9092"], 
   retry: {
     initialRetryTime: 300, 
     retries: 10,           
   },
 });
 
-// Consumer group isolates processing workloads
 const consumer = kafka.consumer({ groupId: "fleet-tracking-workers" });
 const TOPIC_NAME = "vehicle-coordinates";
 const REDIS_GEO_KEY = "fleet:locations";
@@ -34,14 +33,12 @@ async function runConsumer() {
 
   await consumer.run({
     eachMessage: async ({ topic, partition, message }) => {
-      // Safely parse incoming payload buffer
       const rawValue = message.value?.toString();
       if (!rawValue) return;
       
       const { vehicleId, latitude, longitude, timestamp } = JSON.parse(rawValue);
 
       // --- CROSSING THE NETWORK BOUNDARY ---
-      // Reconstruct the trace parent carrier object from the incoming Kafka message headers
       const carrier: Record<string, string> = {};
       if (message.headers) {
         for (const [key, value] of Object.entries(message.headers)) {
@@ -49,10 +46,8 @@ async function runConsumer() {
         }
       }
 
-      // Extract the parent context using OpenTelemetry's global propagation tool
       const parentContext = opentelemetry.propagation.extract(opentelemetry.context.active(), carrier);
 
-      // Start a linked worker span attached directly to the extracted parent context
       const span = tracer.startSpan(
         `Worker Process - Compute & Geofence Location`,
         { attributes: { "kafka.partition": partition } },
@@ -65,52 +60,59 @@ async function runConsumer() {
         "vehicle.longitude": longitude
       });
 
-      // Execute Redis storage operations inside our newly extracted context loop
       await opentelemetry.context.with(opentelemetry.trace.setSpan(opentelemetry.context.active(), span), async () => {
         try {
-          // 1. Atomic update to the primary geospatial index
+          // 1. Update primary geospatial index & metadata hash
           await redis.geoadd(REDIS_GEO_KEY, longitude, latitude, vehicleId);
-          
-          // Track individual historical audit trails via a hash table
           await redis.hset(`vehicle:meta:${vehicleId}`, {
             "last_seen": timestamp,
             "latitude": latitude,
             "longitude": longitude
           });
 
-          // 2. GEOFENCING CORE LOGIC
-          // Central Logistics Hub area coordinates
-          const HUB_LAT = 12.9716;
-          const HUB_LNG = 77.5946;
+          // 2. Geofencing Coordinates Boundary Check
+          const HUB_LAT = 12.9716; // Centered near your fleet route
+          const HUB_LNG = 77.5946; 
           const GEOFENCE_RADIUS_KM = 5.0;
 
-          // Create an isolated sub-span for tracking spatial search query performance
-          const geoSpan = tracer.startSpan(
-            "Redis Geospatial Boundary Search", 
-            undefined, 
-            opentelemetry.context.active()
-          );
-          
-          // Execute native spatial radius lookup
+          const geoSpan = tracer.startSpan("Redis Geospatial Boundary Search", undefined, opentelemetry.context.active());
           const nearbyVehicles = await redis.geosearch(
             REDIS_GEO_KEY,
             "FROMLONLAT", HUB_LNG, HUB_LAT,
             "BYRADIUS", GEOFENCE_RADIUS_KM, "km"
           );
-          
           geoSpan.end();
 
-          const isInsideHub = nearbyVehicles.includes(vehicleId);
+          const currentlyInside = nearbyVehicles.includes(vehicleId);
+          
+          // 3. STATE MACHINE TRANSITION LOGIC
+          const stateKey = `vehicle:state:${vehicleId}`;
+          const previousState = await redis.get(stateKey); // Will be null, "INSIDE", or "OUTSIDE"
 
-          if (isInsideHub) {
-            console.log(`⚠️  [GEOFENCE ALERT] Vehicle [${vehicleId}] has crossed into the CENTRAL LOGISTICS HUB radius!`);
-            span.setAttribute("geofence.status", "INSIDE_HUB");
+          if (currentlyInside) {
+            if (previousState !== "INSIDE") {
+              // TRANSITION: OUTSIDE -> INSIDE (or first time seeing it inside)
+              await redis.set(stateKey, "INSIDE");
+              console.log(`🟢 [GEOFENCE ENTER] Vehicle [${vehicleId}] has crossed INTO the Central Logistics Hub!`);
+              span.setAttribute("geofence.event", "ENTER");
+            } else {
+              // STABLE STATE: INSIDE -> INSIDE
+              span.setAttribute("geofence.event", "NO_CHANGE_INSIDE");
+            }
           } else {
-            console.log(`📥 Processing coordinates for vehicle [${vehicleId}] on Partition [${partition}]`);
-            span.setAttribute("geofence.status", "OUTSIDE_BOUNDS");
+            if (previousState === "INSIDE") {
+              // TRANSITION: INSIDE -> OUTSIDE
+              await redis.set(stateKey, "OUTSIDE");
+              console.log(`🔴 [GEOFENCE EXIT] Vehicle [${vehicleId}] has left the Central Logistics Hub.`);
+              span.setAttribute("geofence.event", "EXIT");
+            } else {
+              // STABLE STATE: OUTSIDE -> OUTSIDE
+              if (previousState !== "OUTSIDE") await redis.set(stateKey, "OUTSIDE");
+              span.setAttribute("geofence.event", "NO_CHANGE_OUTSIDE");
+            }
           }
 
-          // Simulate brief residual computational delay
+          // Visual buffer simulation loop
           await new Promise((resolve) => setTimeout(resolve, 10));
 
         } catch (error: any) {
@@ -124,7 +126,7 @@ async function runConsumer() {
   });
 }
 
-// Graceful Shutdown Configuration
+// Graceful Shutdown Setup
 const errorTypes = ["unhandledRejection", "uncaughtException"];
 const signalTypes = ["SIGINT", "SIGTERM", "SIGQUIT"];
 
@@ -132,7 +134,6 @@ errorTypes.forEach((type) => {
   process.on(type, async (e) => {
     try {
       console.log(`Process triggered exit via ${type}`);
-      console.log(e);
       await consumer.disconnect();
       await redis.quit();
       process.exit(0);

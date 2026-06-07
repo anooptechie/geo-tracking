@@ -31,6 +31,14 @@ The system decouples high-frequency network ingestion from heavy state computati
 - Integrated native Redis C-level `GEOSEARCH` radius execution routines to match live locations against operational bounds in sub-millisecond intervals ($\mathcal{O}(\log(N))$ time complexity).
 - Isolated the spatial search block inside an explicit sub-span trace layer for isolated latency profiling.
 
+### 🔹 Phase 4: Stateful Notification Optimization
+- Implemented an in-memory state engine within Redis to track state transitions (`ENTER` and `EXIT`), suppressing redundant log loops and solving alert fatigue.
+
+### 🔹 Phase 5: Horizontal Partition Scaling
+- Scaled out the Kafka topic topology from a single partition to 3 distinct partitions.
+- Updated the producer architecture to run consistent key-based hashing on `vehicleId`, guaranteeing in-order sequential message processing for specific assets.
+- Validated dynamic consumer group rebalancing protocols by running parallel worker processes simultaneously.
+
 ---
 
 ## 📊 Operational Profiles & Tracing Metrics
@@ -48,14 +56,24 @@ Verified under heavy load generator stress tests inside the Jaeger Profiler:
 ```bash
 docker compose up -d
 
-2. Launch Server, Worker, and Simulator
-Run each command in a dedicated terminal pane:
+2. Scale the Kafka Topic Topology
+Ensure the topic is configured for parallel worker horizontal distribution:
 
-npm run start:producer   # Terminal 1: Ingestion API
-npm run start:consumer   # Terminal 2: Processing Engine
-npm run start:simulator  # Terminal 3: High-Throughput Load Generator
+docker exec -it geo-kafka kafka-topics \
+  --bootstrap-server localhost:9092 \
+  --alter \
+  --topic vehicle-coordinates \
+  --partitions 3
 
-3. Inspect Consumer Group Lag Matrices
+3. Launch Cluster Ecosystem
+Run each command in a dedicated terminal pane to witness parallel execution and consumer group rebalancing
+
+npm run start:producer    # Terminal 1: Ingestion API
+npm run start:consumer    # Terminal 2A: Scaled Worker Instance A
+npm run start:consumer    # Terminal 2B: Scaled Worker Instance B
+npm run start:simulator   # Terminal 3: High-Throughput Load Generator
+
+4. Inspect Consumer Group Lag Matrices
 
 docker exec -it geo-kafka kafka-consumer-groups \
   --bootstrap-server localhost:9092 \

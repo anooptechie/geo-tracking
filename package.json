@@ -5,7 +5,8 @@
   "scripts": {
     "test": "echo \"Error: no test specified\" && exit 1",
     "start:producer": "tsx src/producer/server.ts",
-    "start:consumer": "tsx src/consumer/worker.ts"
+    "start:consumer": "tsx src/consumer/worker.ts",
+    "start:simulator": "tsx src/simulator/fleet.ts"
   },
   "keywords": [],
   "author": "",
@@ -24,6 +25,7 @@
     "@opentelemetry/sdk-node": "^0.218.0",
     "@opentelemetry/sdk-trace-base": "^2.7.1",
     "@opentelemetry/semantic-conventions": "^1.41.1",
+    "axios": "^1.17.0",
     "express": "^5.2.1",
     "ioredis": "^5.11.1",
     "kafkajs": "^2.2.4"

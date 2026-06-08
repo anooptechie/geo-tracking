@@ -17,7 +17,7 @@ const fleet: Vehicle[] = [
   { id: "bike-courier-505", lat: 12.9226, lng: 77.5861, speedLat: 0.0004, speedLng: 0.0004 },
 ];
 
-const INGESTION_URL = "http://localhost:3000/api/v1/coordinates";
+const INGESTION_URL = "http://localhost:8000/api/v1/coordinates";
 const EMIT_INTERVAL_MS = 250; // High throughput: every vehicle pings 4 times a second
 
 /**

@@ -61,8 +61,8 @@ async function startServer() {
   await producer.connect();
   console.log("Kafka Producer connection stable.");
 
-  app.listen(3000, () => {
-    console.log("🚀 Ingestion Server listening on port 3000.");
+  app.listen(8000, () => {
+    console.log("🚀 Ingestion Server listening on port 8000.");
   });
 }
 

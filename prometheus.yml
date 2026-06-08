@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 5s # Scrape targets every 5 seconds for hyper-reactive charts
+
+scrape_configs:
+  - job_name: "fleet-workers"
+    static_configs:
+      # host.docker.internal bridges the container to your EC2/host local port 9000
+      - targets: ["172.31.0.175:9000"]

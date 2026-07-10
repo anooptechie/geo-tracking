@@ -1,135 +1,200 @@
-# High-Throughput Real-Time Geo-Tracking & Geofencing Pipeline
+# Fleet Geo-Tracking & Geofencing Pipeline
 
-A distributed, event-driven backend system built with Node.js, TypeScript, Kafka, and Redis to ingest, process, and track vehicle fleet coordinates in real-time. The architecture includes end-to-end distributed tracing via OpenTelemetry and Jaeger alongside real-time time-series infrastructure monitoring via Prometheus and Grafana.
-
----
-
-## 🏗️ System Architecture Overview
-
-The system decouples high-frequency network ingestion from heavy state computation and spatial searching using a robust message bus pattern:
-
-- **Ingestion Layer (Producer):** A non-blocking Express API endpoint that transfers telemetry data to Kafka in ~1ms, freeing the HTTP thread pool instantly.
-- **Streaming Log (Broker):** Apache Kafka handles message durability, offset preservation, and sequential guarantees across scaled partitions.
-- **Processing Layer (Consumer):** A background worker group running independently to handle state updates, caching, and spatial checks.
-- **Processing Layer (Consumer):** A background worker group running independently to handle state updates, caching, and spatial checks.
-- **Resilience & Fault Tolerance (DLQ):** Employs explicit manual offset acknowledgment protocols to guarantee At-Least-Once delivery. Malformed or unparseable coordinate payloads are safely diverted into a dedicated Dead Letter Queue (`vehicle-coordinates-dlq`) topic, preventing poison-pill blocks from stalling the primary ingestion partitions.
-- **Telemetry & Observability:** A unified scraping stack pulling multidimensional engine metrics into Prometheus, visualized via a localized Grafana monitoring plane.
+A distributed, event-driven backend system that ingests real-time vehicle coordinates at high throughput, detects geofence boundary crossings in sub-millisecond time, and scales horizontally across Kafka partitions — with end-to-end distributed tracing via OpenTelemetry and Jaeger, and infrastructure monitoring via Prometheus and Grafana.
 
 ---
 
-## 📈 Phase-Wise Implementation Roadmap
+## What makes this non-trivial
 
-### 🔹 Phase 1: Core Streaming Infrastructure & Telemetry Link
-- Established the foundational Docker Compose topology containing Kafka, Redis, and Jaeger engines.
-- Designed the decoupled Express HTTP producer to stream incoming vehicle payloads (`vehicleId`, `latitude`, `longitude`) directly to Kafka.
-- Wired global OpenTelemetry SDK tracing hooks across network boundaries, linking the synchronous HTTP context directly to the asynchronous background worker spans to measure baseline distributed handoff delays.
+This isn't a location-storing CRUD app. It solves real distributed systems problems:
 
-### 🔹 Phase 2: High-Throughput Simulation & Load Testing
-- Designed an automated fleet load generator using concurrent Axios posting routines to stress-test ingest thresholds.
-- Simulates distinct tracking vectors traversing across metropolitan coordinates every 250ms per vehicle.
-- Leveraged Kafka consumer offsets (`__consumer_offsets`) to allow safe shutdown and massive, zero-loss catch-up capabilities (clearing backlogs of thousands of events in seconds).
-
-### 🔹 Phase 3: Spatial Computing & Native Geofencing
-- Upgraded the worker to write data points atomically to a primary Redis Geospatial index (`GEOADD`) alongside historical metadata hashes (`HSET`).
-- Integrated native Redis C-level `GEOSEARCH` radius execution routines to match live locations against operational bounds in sub-millisecond intervals ($\mathcal{O}(\log(N))$ time complexity).
-- Isolated the spatial search block inside an explicit sub-span trace layer for isolated latency profiling.
-
-### 🔹 Phase 4: Stateful Notification Optimization
-- Implemented an in-memory state engine within Redis to track state transitions (`ENTER` and `EXIT`), suppressing redundant log loops and solving alert fatigue.
-
-### 🔹 Phase 4.5: Architectural Hardening & Reliable Message Delivery (New)
-- Shifted from Kafka auto-commits to **Manual Offset Commits** (`enableAutoCommit: false`). Offsets are explicitly committed to the broker *only* after successful Redis spatial evaluation and processing, ensuring zero data loss during sudden worker crashes.
-- Wrapped the consumer parsing logic in an isolated `try/catch` safety boundary. Corrupted payloads are automatically caught, wrapped with metadata context, and pushed to a **Dead Letter Queue (DLQ)** topic, maintaining a fully non-blocking processing loop.
-Add to 🛠️ Execution Playbook
-
-### 🔹 Phase 5: Horizontal Partition Scaling
-- Scaled out the Kafka topic topology from a single partition to 3 distinct partitions.
-- Updated the producer architecture to run consistent key-based hashing on `vehicleId`, guaranteeing in-order sequential message processing for specific assets.
-- Validated dynamic consumer group rebalancing protocols by running parallel worker processes simultaneously.
-
-### 🔹 Phase 6: Time-Series Observability & Infrastructure Monitoring (New)
-- Provisions local Prometheus and Grafana container targets bound to the internal Docker bridge network (`geo-prometheus:9090` ingress routing).
-- Hardened the host cloud firewall topology via targeted AWS Security Group ingress configurations, isolating exposed data visualization contexts safely.
-- Engineered optimized, real-time PromQL dashboards capturing core pipeline engine throughput, cross-boundary transitions, and P95 database computational thresholds simultaneously.
+- **Decoupled ingestion** — the HTTP producer hands off to Kafka in ~1ms and returns immediately. The consumer processes asynchronously and independently. No blocking, no backpressure on the API.
+- **At-least-once delivery** — manual offset commits ensure offsets are acknowledged only after successful Redis writes. A crashed worker replays from the last committed offset — zero data loss.
+- **Dead Letter Queue** — malformed or unparseable payloads are caught, wrapped with failure metadata, and routed to `vehicle-coordinates-dlq` instead of blocking the primary partition.
+- **Stateful geofencing** — an in-memory Redis state engine tracks `ENTER`/`EXIT` transitions per vehicle. Only real boundary crossings fire alerts — no duplicate noise on every coordinate update.
+- **Partition-aware scaling** — consistent key-based hashing on `vehicleId` guarantees in-order processing per vehicle across any number of consumer instances.
+- **Consumer rebalancing** — validated live: run two consumer instances, kill one, watch Kafka redistribute partitions automatically.
+- **End-to-end tracing** — OTel context propagates from the HTTP ingestion span across the Kafka boundary into the async consumer span. One trace ID follows a coordinate from API entry to Redis write to geofence check.
 
 ---
 
-## 📊 Operational Profiles & Tracing Metrics
+## Architecture
 
-Verified under heavy load generator stress tests inside the Jaeger Profiler and Grafana Engine dashboards:
-* **Ingestion API Overhead:** ~1.38ms (Fully unblocked thread loops running on port `8000`)
-* **Kafka Handoff Network Delta:** ~11ms (Decoupled queue latency)
-* **Redis Spatial Search Latency:** ~491µs to 920µs (Sub-millisecond native in-memory compute)
+```
+Fleet Simulator (500 vehicles × 250ms)
+        ↓
+Express Producer API  (~1ms handoff)
+        ↓
+Kafka Topic: vehicle-coordinates  (3 partitions, keyed by vehicleId)
+        ↓
+        ├──► Consumer Instance A  (partitions 0, 1)
+        └──► Consumer Instance B  (partition 2)
+                    ↓
+        Redis GEOADD  (current position)
+        Redis HSET    (metadata history)
+        Redis GEOSEARCH  (geofence radius check, sub-ms)
+        Redis state engine  (ENTER/EXIT transition tracking)
+                    ↓
+        Malformed payload → DLQ topic (vehicle-coordinates-dlq)
 
-### 📈 Core PromQL Telemetry Profiles
+Observability:
+        OpenTelemetry → Jaeger  (distributed traces)
+        Prometheus → Grafana    (metrics dashboards)
+```
 
-The following native PromQL formulas drive our internal Grafana infrastructure visibility cockpit:
+---
 
-#### 
+## Performance Numbers
+
+| Operation | Latency | Notes |
+|---|---|---|
+| HTTP ingestion handoff | ~1.38ms | Producer returns before consumer processes |
+| Kafka message handoff | ~11ms | Producer → consumer end-to-end |
+| Redis GEOSEARCH | ~491µs – 920µs | Sub-millisecond, O(log N) |
+| Backlog catchup | Thousands of events/sec | Consumer catches up instantly after restart |
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| Runtime | Node.js + TypeScript |
+| Message broker | Apache Kafka (KRaft, 3 partitions) |
+| Geospatial cache | Redis (GEOADD, GEOSEARCH, HSET) |
+| Tracing | OpenTelemetry SDK + Jaeger |
+| Metrics | Prometheus + Grafana |
+| Load testing | Custom fleet simulator (Axios) |
+| Containerisation | Docker Compose |
+
+---
+
+## Phase-Wise Implementation
+
+### Phase 1 — Core Streaming Infrastructure
+- Docker Compose topology: Kafka, Redis, Jaeger
+- Express producer → Kafka topic (`vehicle-coordinates`)
+- OTel SDK wired across HTTP → async consumer boundary
+
+### Phase 2 — High-Throughput Simulation
+- Fleet simulator: 500 vehicles, GPS update every 250ms
+- Kafka consumer offset tracking (`__consumer_offsets`) — safe shutdown + zero-loss catchup
+
+### Phase 3 — Spatial Computing & Geofencing
+- Redis `GEOADD` for current position, `HSET` for metadata history
+- `GEOSEARCH` radius check — sub-millisecond, O(log N)
+- Isolated OTel sub-span for spatial latency profiling
+
+### Phase 4 — Stateful Notification Optimisation
+- Redis state engine tracks `ENTER`/`EXIT` per vehicle
+- Suppresses duplicate alerts on every coordinate — fires only on real boundary transitions
+
+### Phase 4.5 — Reliable Message Delivery
+- Switched from auto-commit to **manual offset commits** (`enableAutoCommit: false`)
+- Offsets committed only after successful Redis write — zero data loss on worker crash
+- Corrupted payloads caught, wrapped with failure context, routed to **DLQ** topic
+
+### Phase 5 — Horizontal Partition Scaling
+- Topic scaled from 1 → 3 partitions
+- Producer uses consistent `vehicleId` key hashing — in-order processing per vehicle guaranteed
+- Consumer group rebalancing validated live under parallel worker instances
+
+### Phase 6 — Prometheus + Grafana Observability
+- Prometheus scraping pipeline metrics
+- Grafana dashboards: throughput, geofence crossings, P95 Redis latency
+- AWS Security Group hardened to isolate dashboard exposure
+
+---
+
+## Key Kafka Concepts Demonstrated
+
+| Concept | Where |
+|---|---|
+| Manual offset commits | Phase 4.5 — committed after Redis write, not on receive |
+| At-least-once delivery | Crash worker mid-processing → message replayed on restart |
+| Partition key hashing | `vehicleId` → same partition → in-order processing per vehicle |
+| Consumer group rebalancing | Kill one consumer instance → Kafka redistributes partitions |
+| Dead Letter Queue | Malformed payload → `vehicle-coordinates-dlq` → non-blocking |
+| Consumer lag inspection | `kafka-consumer-groups --describe` |
+
+---
+
+## Prometheus Metrics & PromQL
 
 ```promql
-
-1. System Message Throughput (Velocity Engine)
-Tracks the real-time velocity of incoming coordinate packets being pulled from Kafka partitions per second:
-
+# Message throughput per partition
 sum(rate(fleet_messages_processed_total[1m])) by (partition)
 
-2. Total Fleet Geofence Crossings (State Machine Transitions)
-Monitors edge events when vehicles transition across physical boundary limits:
-
+# Geofence boundary crossings by event type
 sum by (event_type) (fleet_geofence_transitions_total)
 
-3. P95 Redis Spatial Compute Latency (Database Boundaries)
-Measures the 95th percentile execution duration of structural GEOSEARCH evaluations to guard against processing degradation:
+# P95 Redis GEOSEARCH latency
+histogram_quantile(0.95,
+  sum(rate(fleet_redis_spatial_search_duration_seconds_bucket[5m])) by (le)
+)
+```
 
-histogram_quantile(0.95, sum(rate(fleet_redis_spatial_search_duration_seconds_bucket[5m])) by (le))
+---
 
-🛠️  Execution Playbook
-### 1. Boot up Infrastructure Engines
-Ensure ports 3000 (Grafana), 9090 (Prometheus), 6379 (Redis), and 9001 (Kafdrop) are unblocked locally before spawning:
+## How to Run
 
+### 1. Start infrastructure
+
+```bash
 docker compose up -d
+```
 
-### 2. Scale the Kafka Topic Topology
-Ensure the topic is configured for parallel worker horizontal distribution:
+Ports: Grafana `3000`, Prometheus `9090`, Redis `6379`, Kafdrop `9001`, Jaeger `16687`
 
+### 2. Scale Kafka topic to 3 partitions
+
+```bash
 docker exec -it geo-kafka kafka-topics \
   --bootstrap-server localhost:9092 \
   --alter \
   --topic vehicle-coordinates \
   --partitions 3
+```
 
-### 3. Clear Process Zombie Holds (Troubleshooting)
-If an application run unexpectedly crashes with an EADDRINUSE: address already in use error on port 8000, clear the process socket bind manually:
+### 3. Launch the cluster
 
-sudo fuser -k 8000/tcp
+Run each in a separate terminal:
 
-### 4. Launch Cluster Ecosystem
-Run each command in a dedicated terminal pane to witness parallel execution and consumer group rebalancing:
+```bash
+npm run start:producer    # Terminal 1 — Ingestion API (port 8000)
+npm run start:consumer    # Terminal 2A — Consumer Instance A
+npm run start:consumer    # Terminal 2B — Consumer Instance B
+npm run start:simulator   # Terminal 3 — Fleet load generator
+```
 
-npm run start:producer   # Terminal 1: Ingestion API (Port 8000)
-npm run start:consumer   # Terminal 2A: Scaled Worker Instance A
-npm run start:consumer   # Terminal 2B: Scaled Worker Instance B
-npm run start:simulator  # Terminal 3: High-Throughput Load Generator
+### 4. Inspect consumer group lag
 
-### 5. Inspect Consumer Group Lag Matrices
-
+```bash
 docker exec -it geo-kafka kafka-consumer-groups \
   --bootstrap-server localhost:9092 \
   --describe \
   --group fleet-tracking-workers
+```
 
-### 6. Access Telemetry Dashboards
-Grafana Cockpit: http://<your-ec2-public-ip>:3000 (Default: admin/admin)
+### 5. Inspect the DLQ
 
-Data Source Target Engine: http://geo-prometheus:9090
-
-Jaeger Profiler Traces: http://<your-ec2-public-ip>:16687
-
-### 7. Inspect the Dead Letter Queue (DLQ)
-To verify if any poison-pill payloads or corrupted coordinate structures have been isolated by the workers, inspect the DLQ topic via Kafdrop (`http://localhost:9001`) or run a console consumer directly against the cluster:
-
+```bash
 docker exec -it geo-kafka kafka-console-consumer \
   --bootstrap-server localhost:9092 \
   --topic vehicle-coordinates-dlq \
   --from-beginning
+```
+
+### 6. Dashboards
+
+| Dashboard | URL |
+|---|---|
+| Grafana | `http://<ec2-ip>:3000` (admin/admin) |
+| Prometheus | `http://geo-prometheus:9090` |
+| Jaeger | `http://<ec2-ip>:16687` |
+
+### Troubleshooting — port already in use
+
+```bash
+sudo fuser -k 8000/tcp
+```
